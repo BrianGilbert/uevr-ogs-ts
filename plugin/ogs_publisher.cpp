@@ -118,9 +118,22 @@ static void SendOnDefaultRoute(SOCKET sock)
     closesocket(probe);
 }
 
+static std::string LocalHostName()
+{
+    constexpr DWORD MaxHostNameChars = 256;
+    wchar_t wide[MaxHostNameChars];
+    DWORD length = MaxHostNameChars;
+    if (!GetComputerNameExW(ComputerNameDnsHostname, wide, &length)) return {};
+    char utf8[MaxHostNameChars * 3];
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, (int)length, utf8,
+                                          (int)sizeof utf8, nullptr, nullptr);
+    return std::string(utf8, bytes > 0 ? (size_t)bytes : 0);
+}
+
 bool Publisher::start(const PublisherConfig& config)
 {
     cfg_ = config;
+    host_ = LocalHostName();
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
     socket_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -237,7 +250,7 @@ void Publisher::sendDiscovery()
     // datagram within the 1,400-byte budget regardless
     for (const auto& page : PaginateDiscovery(1, sessionUs_, cfg_.gameName, env,
                                               { obj }, generation_, kDatagramBudget,
-                                              Instance{ "", "", (float)cfg_.motionHz }))
+                                              Instance{ "", host_, (float)cfg_.motionHz }))
         send(FrameType::Discovery, page);
     discoverySent_ = true;
 }

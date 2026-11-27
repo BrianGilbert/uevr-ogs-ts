@@ -6,6 +6,7 @@
 #include <winsock2.h>
 #include <cstdio>
 #include <cmath>
+#include <string>
 #include "../plugin/ogs_publisher.h"
 
 using namespace ogs::telemetry;
@@ -395,6 +396,45 @@ int main()
         WSACleanup();
         Check("cadence: uneven frames near the motion rate are not skipped",
               worstShare >= 0.98 && fastest <= 60.1);
+    }
+
+    // ---- discovery names this host, so receivers can tell machines apart ----
+    {
+        WSADATA wsa{};
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        char host[256] = {};
+        gethostname(host, sizeof host - 1);
+        SOCKET in = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        sockaddr_in at{};
+        at.sin_family = AF_INET;
+        at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int length = sizeof at;
+        bind(in, (const sockaddr*)&at, sizeof at);
+        getsockname(in, (sockaddr*)&at, &length);
+        DWORD waitMs = 1000;
+        setsockopt(in, SOL_SOCKET, SO_RCVTIMEO, (const char*)&waitMs, sizeof waitMs);
+
+        ogs::Publisher named;
+        ogs::PublisherConfig loopback;
+        loopback.group = "127.0.0.1";
+        loopback.port = ntohs(at.sin_port);
+        bool names = false;
+        if (host[0] != 0 && named.start(loopback))
+        {
+            named.tick(loopback.discoverySeconds, true, { 0, 0, 0 }, { 0, 0, 0, 1 });
+            char datagram[2048];
+            for (int i = 0; i < 4 && !names; i++)
+            {
+                const int bytes = recv(in, datagram, sizeof datagram, 0);
+                if (bytes <= 4) break;
+                if (datagram[4] == (char)ogs::telemetry::FrameType::Discovery)
+                    names = std::string(datagram, bytes).find(host) != std::string::npos;
+            }
+            named.stop();
+        }
+        closesocket(in);
+        WSACleanup();
+        Check("discovery: the sender's host name is declared", names);
     }
 
     std::printf("smoke: %d passed, %d failed\n", g_pass, g_fail);

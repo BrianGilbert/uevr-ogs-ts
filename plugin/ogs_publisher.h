@@ -152,6 +152,7 @@ private:
     bool derivingFromEngine_ = false;
     bool paused_ = false, wasPaused_ = false;
     PublisherConfig cfg_;
+    std::string host_;
     std::string typeLabel_;
     uint32_t generation_ = 0;
     bool discoverySent_ = false;
