@@ -626,6 +626,12 @@ public:
     size_t TextsCount() const { return WirePtrs[8].List.size(); }
     ::ogs::telemetry::schema::TextValue& Texts(size_t i) { return static_cast<::ogs::telemetry::schema::TextValue&>(*WirePtrs[8].List[i]); }
     void ClearTexts() { WirePtrs[8].List.clear(); }
+
+    bool OrientationUnmeasured() const { return WireReadBool(17); }
+    void SetOrientationUnmeasured(bool v) { WireWriteBool(17, v); }
+
+    bool PositionUnmeasured() const { return WireReadBool(18); }
+    void SetPositionUnmeasured(bool v) { WireWriteBool(18, v); }
 };
 
 class DiscoveryFrame final : public ::ogs::telemetry::wire::Struct
