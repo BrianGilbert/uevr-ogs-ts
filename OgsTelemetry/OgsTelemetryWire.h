@@ -35,12 +35,40 @@ constexpr size_t kDatagramBudget = 1400;
 struct Vec3 { float X = 0, Y = 0, Z = 0; };
 struct Quat { float X = 0, Y = 0, Z = 0, W = 1; };
 
+inline bool Finite(float v) { return std::isfinite(v); }
+inline bool Finite(double v) { return std::isfinite(v); }
+inline bool Finite(const Vec3& v) { return Finite(v.X) && Finite(v.Y) && Finite(v.Z); }
+inline bool Finite(const Quat& q) { return Finite(q.X) && Finite(q.Y) && Finite(q.Z) && Finite(q.W); }
+inline float FiniteOrZero(float v) { return Finite(v) ? v : 0.0f; }
+
+inline bool IsForceOrVibration(const std::string& name)
+{
+    const std::string travel = ".travel";
+    if (name.rfind("haptics.", 0) == 0) return true;
+    return name.rfind("ffb.", 0) == 0 &&
+        !(name.size() >= travel.size() &&
+          name.compare(name.size() - travel.size(), travel.size(), travel) == 0);
+}
+
+struct HeldPose { std::string Name; Vec3 Position; Quat Orientation; };
+
 /// Holds one encoded message (single segment, canonical form) and wraps
 /// it in the 8-byte OMT1 envelope.
 class WireBuilder
 {
 public:
     std::vector<uint64_t> W;
+    std::vector<HeldPose> Held;
+
+    const HeldPose& Hold(const std::string& name, const Vec3& position, const Quat& orientation)
+    {
+        size_t i = 0;
+        while (i < Held.size() && Held[i].Name != name) i++;
+        if (i == Held.size()) Held.push_back({ name, {}, {} });
+        if (Finite(position)) Held[i].Position = position;
+        if (Finite(orientation)) Held[i].Orientation = orientation;
+        return Held[i];
+    }
 
     /// OMT1 datagram: magic, frame type, 3 reserved bytes, one-word segment
     /// table (count-1 = 0, segment words), segment words — all little-endian,
@@ -95,6 +123,7 @@ struct ChannelValueInput
     uint16_t Id = 0;
     double Number = 0; // used when !IsBool
     bool Boolean = false, IsBool = false;
+    bool ZeroWhenUnknown = false;
 };
 
 struct MotionObjectInput
@@ -166,6 +195,7 @@ struct Environment
     /// rides as the scalar alone, any other direction also as the vector.
     void SetGravity(const Vec3& g)
     {
+        if (!Finite(g)) return;
         Gravity = std::sqrt(g.X * g.X + g.Y * g.Y + g.Z * g.Z);
         HasGravityVector = !(g.X == 0.0f && g.Z == 0.0f && g.Y <= 0.0f);
         GravityVector = HasGravityVector ? g : Vec3{};
@@ -192,20 +222,20 @@ inline void BuildDiscovery(WireBuilder& b, uint16_t schemaVersion,
     d.SetSessionStartUnixUs(sessionUnixUs);
     d.SetInstanceLabel(instance.Label);
     d.SetHost(instance.Host);
-    d.SetMotionRateHz(instance.MotionRateHz);
+    d.SetMotionRateHz(FiniteOrZero(instance.MotionRateHz));
     d.SetGeneration(generation);
     d.SetPage(page);
     d.SetPageCount(pageCount);
     schema::Environment& e = d.Environment();
-    e.SetGravity(env.Gravity);
-    if (env.HasAtmosphere)
+    e.SetGravity(Finite(env.Gravity) ? env.Gravity : Environment{}.Gravity);
+    if (env.HasAtmosphere && Finite(env.AirDensity) && Finite(env.Temperature) && Finite(env.Pressure))
     {
         schema::Atmosphere& air = e.Atmosphere().InitKnown();
         air.SetAirDensity(env.AirDensity); air.SetTemperature(env.Temperature);
         air.SetPressure(env.Pressure);
     }
     e.SetMedium((schema::ContactMedium)env.Medium);
-    if (env.HasGravityVector) SetVec3(e.InitGravityVector(), env.GravityVector);
+    if (env.HasGravityVector && Finite(env.GravityVector)) SetVec3(e.InitGravityVector(), env.GravityVector);
     for (const ObjectDecl& o : objects)
     {
         schema::ObjectDescriptor& od = d.AddObjects();
@@ -229,7 +259,7 @@ inline void BuildDiscovery(WireBuilder& b, uint16_t schemaVersion,
             cd.SetUnit(c.Unit);
             cd.SetDescription(c.Description);
             cd.SetType(c.Type);
-            if (c.HasRange)
+            if (c.HasRange && Finite(c.Min) && Finite(c.Max))
             {
                 schema::Range& r = cd.InitRange();
                 r.SetMin(c.Min); r.SetMax(c.Max);
@@ -245,6 +275,7 @@ inline void BuildDiscovery(WireBuilder& b, uint16_t schemaVersion,
                 tv.SetText(v.Text);
                 continue;
             }
+            if (v.Type == SessionValue::Kind::Number && !Finite((float)v.Number)) continue;
             schema::ChannelValue& cv = od.AddValues();
             cv.SetId(v.Id);
             if (v.Type == SessionValue::Kind::Boolean) cv.SetBoolean(v.Boolean);
@@ -252,6 +283,20 @@ inline void BuildDiscovery(WireBuilder& b, uint16_t schemaVersion,
         }
     }
     b.W = wire::Encode(d);
+}
+
+inline void AddChannelValue(schema::MotionObject& object, const ChannelValueInput& c)
+{
+    float number = (float)c.Number;
+    if (!c.IsBool && !Finite(number))
+    {
+        if (!c.ZeroWhenUnknown) return;
+        number = 0.0f;
+    }
+    schema::ChannelValue& cv = object.AddChannels();
+    cv.SetId(c.Id);
+    if (c.IsBool) cv.SetBoolean(c.Boolean);
+    else cv.SetNumber(number);
 }
 
 inline void BuildMotion(WireBuilder& b, double timestamp,
@@ -270,33 +315,23 @@ inline void BuildMotion(WireBuilder& b, double timestamp,
         mo.SetName(o.Name);
         if (o.ChannelsOnly)
         {
-            for (const ChannelValueInput& c : o.Channels)
-            {
-                schema::ChannelValue& cv = mo.AddChannels();
-                cv.SetId(c.Id);
-                if (c.IsBool) cv.SetBoolean(c.Boolean);
-                else cv.SetNumber((float)c.Number);
-            }
+            for (const ChannelValueInput& c : o.Channels) AddChannelValue(mo, c);
             continue;
         }
-        SetVec3(mo.Position(), o.Position);
+        const HeldPose& pose = b.Hold(o.Name, o.Position, o.Orientation);
+        SetVec3(mo.Position(), pose.Position);
         schema::Quaternion& q = mo.Orientation();
-        q.SetX(o.Orientation.X); q.SetY(o.Orientation.Y);
-        q.SetZ(o.Orientation.Z); q.SetW(o.Orientation.W);
-        if (o.HasBodyDynamics)
+        q.SetX(pose.Orientation.X); q.SetY(pose.Orientation.Y);
+        q.SetZ(pose.Orientation.Z); q.SetW(pose.Orientation.W);
+        if (o.HasBodyDynamics && Finite(o.SpecificForce) && Finite(o.AngularVelocity))
         {
             schema::BodyDynamics& bd = mo.InitBodyDynamics();
             SetVec3(bd.SpecificForce(), o.SpecificForce);
             SetVec3(bd.AngularVelocity(), o.AngularVelocity);
         }
-        if (o.HasLocalGravity) SetVec3(mo.LocalGravity().InitVector(), o.LocalGravity);
-        for (const ChannelValueInput& c : o.Channels)
-        {
-            schema::ChannelValue& cv = mo.AddChannels();
-            cv.SetId(c.Id);
-            if (c.IsBool) cv.SetBoolean(c.Boolean);
-            else cv.SetNumber((float)c.Number);
-        }
+        if (o.HasLocalGravity && Finite(o.LocalGravity))
+            SetVec3(mo.LocalGravity().InitVector(), o.LocalGravity);
+        for (const ChannelValueInput& c : o.Channels) AddChannelValue(mo, c);
     }
     b.W = wire::Encode(m);
 }
@@ -433,13 +468,14 @@ inline void BuildEventFrame(WireBuilder& b, double timestamp,
     f.SetTimestamp(timestamp);
     for (const EventInput& ev : events)
     {
+        if (!Finite(ev.Intensity)) continue;
         schema::Event& e = f.AddEvents();
         e.SetId(ev.Id);
         e.SetName(ev.Name);
         e.SetIntensity(ev.Intensity);
-        e.SetDuration(ev.Duration);
+        e.SetDuration(FiniteOrZero(ev.Duration));
         e.SetObject(ev.Object);
-        if (ev.HasDirection) SetVec3(e.InitDirection(), ev.Direction);
+        if (ev.HasDirection && Finite(ev.Direction)) SetVec3(e.InitDirection(), ev.Direction);
     }
     b.W = wire::Encode(f);
 }

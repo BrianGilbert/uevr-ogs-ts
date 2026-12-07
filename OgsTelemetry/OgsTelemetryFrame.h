@@ -119,6 +119,15 @@ struct BodyDynamicsDeriver
     void Sample(double dt, const Vec3& position, const Quat& orientation,
                 bool hasVelocity = false, const Vec3& engineVelocity = {})
     {
+        if (!Finite(dt)) return;
+        if (!Finite(position) || !Finite(orientation))
+        {
+            skippedSeconds_ += dt;
+            return;
+        }
+        dt += skippedSeconds_;
+        skippedSeconds_ = 0;
+        if (hasVelocity && !Finite(engineVelocity)) hasVelocity = false;
         if (!(dt > 0.0) || !hasHistory_)
         {
             Reset(position, orientation);
@@ -184,6 +193,12 @@ struct BodyDynamicsDeriver
     /// zero angular velocity.
     void Reset(const Vec3& position, const Quat& orientation)
     {
+        skippedSeconds_ = 0;
+        if (!Finite(position) || !Finite(orientation))
+        {
+            hasHistory_ = false;
+            return;
+        }
         SpecificForce = RotateByInverse(orientation, Scale(GravityVector, -1.0f));
         AngularVelocity = Vec3{};
         prevPosition_ = position;
@@ -300,6 +315,7 @@ private:
     Vec3 prevPosition_{}, prevVelocity_{}, filteredAccel_{};
     Quat prevOrientation_{};
     bool hasHistory_ = false;
+    double skippedSeconds_ = 0;
     bool needsVelocitySeed_ = false; // next sample seeds prevVelocity_ instead of differencing
     bool pendingTeleport_ = false; // no-velocity path: one strike is accel onset, two is a teleport
     Vec3 recent_[MedianSamples]{};
