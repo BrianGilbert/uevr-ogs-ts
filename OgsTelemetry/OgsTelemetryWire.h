@@ -123,6 +123,7 @@ struct ObjectDecl
                          // real classes: 0 other, 1 vehicle, 2 aircraft,
                          // 3 watercraft, 4 spacecraft, 5 humanoid, 6 camera,
                          // 7 creature
+    bool OrientationUnmeasured = false, PositionUnmeasured = false;
     std::vector<ChannelDecl> Channels; // ids by position unless ChannelDecl::Id is set
     std::vector<SessionValue> Values;  // session-scoped values (discovery `values`)
     /// A later discovery page listing the object: name, channels and
@@ -215,6 +216,8 @@ inline void BuildDiscovery(WireBuilder& b, uint16_t schemaVersion,
             od.SetLocation(o.Location);
             od.SetTypeLabel(o.TypeLabel);
             od.SetPrimary(o.Primary);
+            od.SetOrientationUnmeasured(o.OrientationUnmeasured);
+            od.SetPositionUnmeasured(o.PositionUnmeasured);
             od.ReferencePoint().SetName(o.RefPointName);
         }
         for (size_t i = 0; i < o.Channels.size(); i++)
